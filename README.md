@@ -22,9 +22,9 @@ Standalone tools for a **SICK Ruler3000-series** camera (e.g. Ruler3020 / 3120) 
      sick-ruler-demo/          ← these scripts
    ```
 
-   Or set environment variable `SICK_3D_STREAM_SDK` to the SDK root.
-3. Laptop NIC on the camera subnet (link-local often `169.254.0.x`; plant may use `192.168.1.x`).
-4. Close **Stream Setup**, TwinCAT vision, or any other app that holds the GigE camera — only one client at a time.
+   Or set environment variable `SICK_3D_STREAM_SDK` to the SDK root (any location).
+3. Laptop NIC on the camera subnet (link-local often `169.254.0.x`).
+4. Close **Stream Setup** or any other app that holds the GigE camera — only one client at a time.
 
 ---
 
