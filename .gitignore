@@ -1,0 +1,10 @@
+bin/
+captures/
+*.exe
+*.dll
+*.cti
+*.log
+*.pdb
+.vs/
+*.user
+Thumbs.db
