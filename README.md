@@ -19,7 +19,7 @@ Standalone tools for a **SICK Ruler3000-series** camera (e.g. Ruler3020 / 3120) 
    ```text
    parent/
      3D_Stream_SDK-4.3.0.20661/
-     sick-ruler-demo/          ← these scripts
+     sick_ruler_scripts/       ← these scripts (or sick-ruler-demo clone)
    ```
 
    Or set environment variable `SICK_3D_STREAM_SDK` to the SDK root (any location).
@@ -98,6 +98,7 @@ Each `run_*.ps1` compiles the matching `.cs` into `bin\`, copies GenICam / GigE 
 - Three panes update as the roller turns (or in `freerun` without shaft motion).
 - Height **333** profiles ≈ one third of a **1000**-count revolution.
 - CLI only for free-run: pass `freerun` / `free-run` / `noencoder` (any order with the IP). The UI does not label drive mode.
+- **Stop motor** / **Run motor** halt and resume the Nucleo over ST-LINK via `pyocd` (`pip install pyocd`). Does not rewrite Nucleo flash. Keep the Mini-B cable plugged into the Nucleo ST-LINK port.
 
 ### Watch encoder (`run_watch_encoder.ps1`)
 

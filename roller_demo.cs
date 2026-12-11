@@ -12,6 +12,7 @@
 // C# 5 / .NET Framework.
 
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -129,6 +130,8 @@ namespace SickRulerScripts
         private ColorScalePanel depthScale;
         private ProfilePanel profilePanel;
         private PictureBox logoBox;
+        private Button stopMotorButton;
+        private Button runMotorButton;
         private double lastColorHalfMm = RollerDemoSettings.ProfileResidualHalfRangeMm;
 
         private long startEncoder;
@@ -136,6 +139,8 @@ namespace SickRulerScripts
         private int frameInRevolution; // 1..3
         private int revolutionCount;
         private int framesSeen;
+        private volatile bool motorBusy;
+        private volatile bool motorHalted;
 
         public RollerDemoForm(string cameraIp, bool freeRun)
         {
@@ -165,6 +170,13 @@ namespace SickRulerScripts
         {
             closing = true;
             StopGrab();
+            // Leave the Nucleo running if we had halted it for the demo.
+            if (motorHalted)
+            {
+                try { NucleoMotor.Continue(); }
+                catch (Exception) { }
+                motorHalted = false;
+            }
             if (camera != null)
             {
                 camera.Dispose();
@@ -181,7 +193,7 @@ namespace SickRulerScripts
             root.RowCount = 2;
             root.Padding = new Padding(10);
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 72f));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 80f));
 
             TableLayoutPanel panes = new TableLayoutPanel();
             panes.Dock = DockStyle.Fill;
@@ -211,6 +223,37 @@ namespace SickRulerScripts
             logoBox.BackColor = Color.Transparent;
             TryLoadLogo(logoBox);
 
+            // Nucleo ST-LINK halt/continue via pyocd (does not rewrite flash).
+            Panel motorPanel = new Panel();
+            motorPanel.Dock = DockStyle.Right;
+            motorPanel.Width = 220;
+            motorPanel.Padding = new Padding(8, 10, 8, 10);
+
+            stopMotorButton = new Button();
+            stopMotorButton.Text = "Stop motor";
+            stopMotorButton.Width = 96;
+            stopMotorButton.Height = 36;
+            stopMotorButton.Location = new Point(8, 12);
+            stopMotorButton.FlatStyle = FlatStyle.Flat;
+            stopMotorButton.BackColor = Color.FromArgb(140, 48, 48);
+            stopMotorButton.ForeColor = Color.White;
+            stopMotorButton.FlatAppearance.BorderSize = 0;
+            stopMotorButton.Click += OnStopMotorClick;
+
+            runMotorButton = new Button();
+            runMotorButton.Text = "Run motor";
+            runMotorButton.Width = 96;
+            runMotorButton.Height = 36;
+            runMotorButton.Location = new Point(112, 12);
+            runMotorButton.FlatStyle = FlatStyle.Flat;
+            runMotorButton.BackColor = Color.FromArgb(48, 110, 72);
+            runMotorButton.ForeColor = Color.White;
+            runMotorButton.FlatAppearance.BorderSize = 0;
+            runMotorButton.Click += OnRunMotorClick;
+
+            motorPanel.Controls.Add(stopMotorButton);
+            motorPanel.Controls.Add(runMotorButton);
+
             statusLabel = new Label();
             statusLabel.Dock = DockStyle.Fill;
             statusLabel.Padding = new Padding(4, 8, 12, 4);
@@ -219,6 +262,7 @@ namespace SickRulerScripts
             statusLabel.Text = "Starting...";
 
             footer.Controls.Add(statusLabel);
+            footer.Controls.Add(motorPanel);
             footer.Controls.Add(logoBox);
 
             root.Controls.Add(panes, 0, 0);
@@ -357,7 +401,7 @@ namespace SickRulerScripts
                 if (found.Count == 0)
                 {
                     throw new InvalidOperationException(
-                        "No SICK camera found. Close Stream Setup / live_view first.");
+                        "No SICK camera found. Close Stream Setup / TwinCAT / live_view first.");
                 }
 
                 DiscoveredCamera info = found[0];
@@ -1301,6 +1345,186 @@ namespace SickRulerScripts
         private void SetStatus(string text)
         {
             statusLabel.Text = text;
+        }
+
+        private void OnStopMotorClick(object sender, EventArgs e)
+        {
+            RunMotorCommand(true);
+        }
+
+        private void OnRunMotorClick(object sender, EventArgs e)
+        {
+            RunMotorCommand(false);
+        }
+
+        private void RunMotorCommand(bool halt)
+        {
+            if (motorBusy || closing)
+            {
+                return;
+            }
+            motorBusy = true;
+            stopMotorButton.Enabled = false;
+            runMotorButton.Enabled = false;
+            SetStatus(halt ? "Stopping motor..." : "Starting motor...");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string error = null;
+                try
+                {
+                    if (halt)
+                    {
+                        NucleoMotor.Halt();
+                        motorHalted = true;
+                    }
+                    else
+                    {
+                        NucleoMotor.Continue();
+                        motorHalted = false;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                }
+
+                if (closing || !IsHandleCreated)
+                {
+                    motorBusy = false;
+                    return;
+                }
+                BeginInvoke(new Action(delegate
+                {
+                    motorBusy = false;
+                    stopMotorButton.Enabled = true;
+                    runMotorButton.Enabled = true;
+                    if (error != null)
+                    {
+                        SetStatus("Motor control failed: " + error);
+                    }
+                    else if (halt)
+                    {
+                        SetStatus("Motor stopped. Press Run motor to continue.");
+                    }
+                    else
+                    {
+                        SetStatus("Motor running.");
+                    }
+                }));
+            });
+        }
+    }
+
+    /// <summary>
+    /// Halt / continue the Nucleo over ST-LINK using pyocd. Does not flash or erase.
+    /// </summary>
+    internal static class NucleoMotor
+    {
+        public static void Halt()
+        {
+            RunPyocd("halt");
+        }
+
+        public static void Continue()
+        {
+            RunPyocd("continue");
+        }
+
+        private static void RunPyocd(string command)
+        {
+            string pyocd = FindPyocd();
+            if (pyocd == null)
+            {
+                throw new InvalidOperationException(
+                    "pyocd not found. Install with: pip install pyocd");
+            }
+
+            ProcessStartInfo info = new ProcessStartInfo();
+            info.FileName = pyocd;
+            info.Arguments = "commander -t cortex_m -c " + command;
+            info.UseShellExecute = false;
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            info.CreateNoWindow = true;
+
+            using (Process process = Process.Start(info))
+            {
+                if (process == null)
+                {
+                    throw new InvalidOperationException("Could not start pyocd.");
+                }
+                string stdout = process.StandardOutput.ReadToEnd();
+                string stderr = process.StandardError.ReadToEnd();
+                process.WaitForExit(20000);
+                if (!process.HasExited)
+                {
+                    try { process.Kill(); }
+                    catch (Exception) { }
+                    throw new InvalidOperationException("pyocd timed out.");
+                }
+                if (process.ExitCode != 0)
+                {
+                    string detail = (stderr + " " + stdout).Trim();
+                    if (detail.Length == 0)
+                    {
+                        detail = "exit " + process.ExitCode;
+                    }
+                    throw new InvalidOperationException(detail);
+                }
+            }
+        }
+
+        private static string FindPyocd()
+        {
+            string[] candidates = new string[]
+            {
+                "pyocd",
+                "pyocd.exe",
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    @"Programs\Python\Python312\Scripts\pyocd.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    @"Programs\Python\Python311\Scripts\pyocd.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    @"Programs\Python\Python310\Scripts\pyocd.exe")
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string path = candidates[i];
+                if (path.IndexOf('\\') >= 0 || path.IndexOf('/') >= 0)
+                {
+                    if (File.Exists(path))
+                    {
+                        return path;
+                    }
+                    continue;
+                }
+                try
+                {
+                    ProcessStartInfo whereInfo = new ProcessStartInfo();
+                    whereInfo.FileName = "where.exe";
+                    whereInfo.Arguments = path;
+                    whereInfo.UseShellExecute = false;
+                    whereInfo.RedirectStandardOutput = true;
+                    whereInfo.CreateNoWindow = true;
+                    using (Process where = Process.Start(whereInfo))
+                    {
+                        if (where == null)
+                        {
+                            continue;
+                        }
+                        string found = where.StandardOutput.ReadLine();
+                        where.WaitForExit(5000);
+                        if (where.ExitCode == 0 && !string.IsNullOrEmpty(found) && File.Exists(found.Trim()))
+                        {
+                            return found.Trim();
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+            return null;
         }
     }
 
